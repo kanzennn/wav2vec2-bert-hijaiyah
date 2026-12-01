@@ -104,3 +104,18 @@
     Dicatat sebagai keterbatasan; grid tidak diperluas lagi (CLAUDE.md 10.2). Selisih ke sel terbaik kedua sangat kecil (≤ 0,0005).
   - Baris ditambahkan ke `reports/results.csv` dengan label model `xgb`/`mfcc` yang sama dengan baseline lama; `ta.evaluate --improvement`
     memilih run terakhir per (sifat, model, fitur), jadi **jangan jalankan ulang tanpa memisahkan label** (belum dijalankan ulang).
+
+## 2026-11-26 s/d 2026-12-01 — v7: persiapan laptop teman, E2 disiapkan, E5 selesai
+
+- CLAUDE.md v7 dipasang (d23c517), lalu direvisi 2026-12-01 agar sesuai alur kerja: kode dari GitHub, bahan dari Drive
+  `01_bahan_training/`, hasil dikirim sebagai zip ke Drive `02_hasil_dari_teman/` (tanpa commit/push dari laptop teman);
+  cache `interim/` boleh menggantikan zip dataset; environment dari `requirements-lock.txt`.
+- **E2** (sensitivitas tanpa 26 berkas `-error`): opsi `data.exclude_flag_error` + `model.params_per_task` dan tes
+  (c568487), config `configs/xgb_mfcc_ext_noerror.yaml` dengan sel terpilih E1. Smoke lolos di laptop Faiz. Run penuh
+  dihentikan atas permintaan Faiz (`*_aborted`, tidak dipakai) dan akan dijalankan di laptop teman.
+- **E5** (galat per huruf induk, 28 huruf): `item_errors` memakai `huruf_no` (2e4d59f); tabel 36 item lama di
+  `reports/analysis/archive_36item/`. Dihitung dari run yang sama (XGBoost seed 42, w2v-BERT seed 42): tidak ada huruf yang
+  CI-nya terpisah dari peringkat ke-6. Akan dihitung ulang otomatis di E6.
+- Notebook `lanjut_training_laptop_lain.ipynb`: sel E0 (`reports/hardware_laptop.md`), sel E2, sel ukur 1 epoch E3
+  (wajib lapor ke Faiz sebelum run penuh), sel 6 dikunci `FULL_RUN_APPROVED`, paket akhir 10.9 dengan SHA-256.
+- E1 masih di tepi grid (dicatat sebagai keterbatasan, belum dikonfirmasi ulang Faiz).
