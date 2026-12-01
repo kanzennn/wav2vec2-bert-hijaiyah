@@ -2,7 +2,7 @@
 
 Panduan singkat untuk teman yang membantu training. Aturan lengkapnya ada di `CLAUDE.md` (terutama bagian 4 dan 10). Kalau ada langkah yang gagal atau berbeda dari panduan ini, **berhenti dan kabari pemilik**; jangan mengubah config, split, atau seed sendiri.
 
-Untuk melanjutkan run Wav2Vec2-BERT beku yang sedang berjalan, cara termudah adalah notebook `notebooks/lanjut_training_laptop_lain.ipynb`. Notebook itu menjalankan langkah-langkah di bawah secara berurutan.
+Cara termudah adalah notebook `notebooks/lanjut_training_laptop_lain.ipynb`: E0 (spesifikasi laptop), E2 (XGBoost tanpa berkas `-error`), E3 (Wav2Vec2-BERT beku, dengan jeda ukur satu epoch), dan paket akhir, berurutan.
 
 ## 0. Alur kerja pemilik ↔ teman
 
@@ -10,7 +10,7 @@ Untuk melanjutkan run Wav2Vec2-BERT beku yang sedang berjalan, cara termudah ada
 |---|---|---|
 | Aturan dan kode: pemilik → teman | GitHub (`git clone` / `git pull`) | `CLAUDE.md`, `configs/`, `src/`, `tests/`, notebook. **Hanya pemilik yang mengubah dan commit.** Teman tidak mengedit apa pun di repo. |
 | Bahan training: pemilik → teman | Drive `Training Model/01_bahan_training/` | model pretrained, cache `interim/`, folder run yang mau dilanjutkan. Teman hanya mengunduh. |
-| Hasil: teman → pemilik | Drive `Training Model/02_hasil_dari_teman/` | `<run_id>_hasil_<tanggal>.zip` (folder run tanpa checkpoint, log, info mesin) |
+| Hasil: teman → pemilik | Drive `Training Model/02_hasil_dari_teman/` | `<run_id>_hasil_<tanggal>.zip` per run (tanpa checkpoint), dan di akhir `hasil_eksperimen_lanjutan_<tanggal>.zip` + SHA-256. Teman tidak commit atau push. |
 | Serah terima di tengah jalan: teman → pemilik | Drive `Training Model/02_hasil_dari_teman/checkpoint_serah_terima/` | berkas `*.pt` dari unit yang belum selesai; hanya kalau training harus dilanjutkan di laptop pemilik |
 
 Hanya **satu laptop** yang boleh menjalankan satu run dalam satu waktu. Setelah teman mengirim checkpoint serah terima, teman berhenti, dan baru pemilik yang melanjutkan (begitu juga sebaliknya).
@@ -45,20 +45,24 @@ nvidia-smi
 - GPU harus NVIDIA dengan dukungan bf16 (RTX seri 30/40 atau lebih baru).
 - **VRAM kurang dari 8 GB:**
   - Untuk **run baru**: boleh menurunkan `train.batch_size` dan menaikkan `train.grad_accum` supaya batch efektif tetap 32 (misalnya 4 × 8). Lakukan perubahan ini di salinan config baru, lalu catat di `reports/CHANGELOG.md` (CLAUDE.md 10.3).
-  - Untuk **run yang dilanjutkan dengan `--resume`**: config tidak boleh diubah. Kabari pemilik dulu.
+  - Untuk **run yang dilanjutkan dengan `--resume`** (E3 saat ini): config tidak boleh diubah, karena resume menolak config yang berbeda. Mengubah batch berarti memulai run E3 baru; itu keputusan pemilik. Kabari pemilik dulu.
 
-## 3. Urutan menjalankan
+## 3. Urutan menjalankan (CLAUDE.md v7 bagian 10)
 
-```powershell
-$env:PYTHONPATH = "src"
-pytest -p no:cacheprovider
-python -m ta.train --config configs/w2v_bert_frozen.yaml --smoke
-python -m ta.train --config configs/w2v_bert_frozen.yaml --task all
-```
+Baca `reports/progress.md` dulu: E1 dan E5 sudah selesai di laptop pemilik, jadi **jangan dijalankan ulang**.
 
-1. Semua tes harus lulus. Kalau ada yang gagal, berhenti dan kabari pemilik.
-2. Jalankan `--smoke` dulu (subset kecil, 2 epoch) untuk memastikan semuanya jalan.
-3. Setelah smoke lulus, jalankan `--task all`.
+| Langkah | Notebook | Yang dilakukan | Setelahnya |
+|---|---|---|---|
+| E0 | sel 3b | tulis `reports/hardware_laptop.md` (OS, CPU, RAM, GPU, VRAM, disk, versi library) | **kirim isinya ke pemilik**, tunggu keputusan jalur (VRAM ≥ 8 GB: semua; < 8 GB atau tanpa NVIDIA: pemilik yang memutuskan) |
+| Tes | sel 5b | `pytest` (semua tes harus lulus; manual: `pytest -p no:cacheprovider`) | kalau ada yang gagal, berhenti dan kabari pemilik |
+| E2 | sel 5c | XGBoost tanpa 26 berkas `-error`, `--smoke` lalu `--task all` (CPU) | upload zip hasilnya |
+| E3, ukur | sel 5d | lanjutkan run E3 sampai 1 epoch selesai lalu berhenti; cetak perkiraan total waktu sisa | **kirim perkiraannya ke pemilik dan tunggu persetujuan** (wajib tanya bila lebih dari 3 hari) |
+| E3, penuh | sel 6 | `--resume` sampai selesai; set `FULL_RUN_APPROVED = True` dulu | upload zip (sel 8) |
+| Paket akhir | sel 10 | `hasil_eksperimen_lanjutan_<tanggal>.zip` + SHA-256 (CLAUDE.md 10.9) | upload, kirim SHA-256 ke pemilik |
+
+E4 (biaya komputasi) menyusul: skripnya (`src/ta/cost.py`) belum ada dan akan dikirim pemilik lewat GitHub.
+
+Kalau tidak memakai notebook, jalankan `--smoke` dulu untuk config baru (subset kecil, 2 epoch), baru `--task all`. Run yang dilanjutkan (`--resume`) tidak perlu smoke.
 
 **E2 (XGBoost tanpa 26 berkas `-error`, CPU, kurang dari 1 jam):** jalankan sebelum atau sesudah E3, jangan bersamaan. Di notebook `lanjut_training_laptop_lain.ipynb` ini sel 5c; perintah manualnya:
 
@@ -82,6 +86,7 @@ Selama training:
 ## 4. Membawa hasil pulang
 
 - **Teman:** buat zip `runs/<run_id>/` **tanpa** `checkpoints/` (beberapa MB), ditambah log training. Sel 8 notebook membuat zip ini dengan nama `<run_id>_hasil_<tanggal>.zip`. Upload zip itu ke Drive `Training Model/02_hasil_dari_teman/` tanpa mengganti namanya.
+- **Setelah semua eksperimen di laptop teman selesai:** sel 10 membuat paket akhir `hasil_eksperimen_lanjutan_<tanggal>.zip` (run baru tanpa checkpoint, `reports/` yang dibuat di laptop teman, config, log) dan mencetak SHA-256-nya (CLAUDE.md 10.9). Upload ke `02_hasil_dari_teman/` dan kirim SHA-256 ke pemilik. Teman **tidak commit atau push** ke GitHub; jangan menghapus data, cache, atau checkpoint sebelum pemilik bilang boleh.
 - **Kalau run belum selesai** dan harus dilanjutkan di laptop pemilik: sel 9 mengumpulkan `checkpoints/*.pt` (sekitar 2,3 GB per berkas). Upload berkas-berkas itu ke `02_hasil_dari_teman/checkpoint_serah_terima/`. Pemilik menaruhnya di `runs/<run_id>/checkpoints/`, lalu menjalankan `--resume`.
 - **Pemilik:** ekstrak zip ke `runs/`. Unit yang sudah ada tidak berubah karena isinya sama; unit baru ikut masuk.
 - **Jangan menimpa `reports/results.csv` milik pemilik.** Baris hasil run ada di `runs/<run_id>/results_rows.csv`; pemilik menggabungkannya dengan:
