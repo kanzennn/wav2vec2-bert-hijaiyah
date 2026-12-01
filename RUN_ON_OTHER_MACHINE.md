@@ -42,10 +42,35 @@ nvidia-smi
 ```
 
 - Python harus **3.11**. torch harus build CUDA 12.4 (`2.6.0+cu124`); lockfile mengambilnya dari index PyTorch.
-- GPU harus NVIDIA dengan dukungan bf16 (RTX seri 30/40 atau lebih baru).
+- GPU harus NVIDIA dengan dukungan bf16 (RTX seri 30/40 atau lebih baru). Untuk Mac Apple Silicon, lihat subbagian "Mac" di bawah.
 - **VRAM kurang dari 8 GB:**
   - Untuk **run baru**: boleh menurunkan `train.batch_size` dan menaikkan `train.grad_accum` supaya batch efektif tetap 32 (misalnya 4 × 8). Lakukan perubahan ini di salinan config baru, lalu catat di `reports/CHANGELOG.md` (CLAUDE.md 10.3).
   - Untuk **run yang dilanjutkan dengan `--resume`** (E3 saat ini): config tidak boleh diubah, karena resume menolak config yang berbeda. Mengubah batch berarti memulai run E3 baru; itu keputusan pemilik. Kabari pemilik dulu.
+
+### Mac (Apple Silicon, MPS)
+
+GPU Mac bukan NVIDIA, jadi `torch+cu124` dan `bitsandbytes` tidak bisa dipasang. Jalur Mac disetujui pemilik pada 2026-12-01 (CLAUDE.md 10.3) untuk E2 dan E3. Syaratnya Mac Apple Silicon dengan macOS 14 atau lebih baru, dan RAM sebaiknya 16 GB atau lebih. Notebook mendeteksi Mac otomatis (`ON_MAC` di sel 1), jadi urutan selnya sama dengan bagian 3. Kalau tidak memakai notebook:
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-mac.txt
+pip install -e . --no-deps
+python -c "import torch; print(torch.backends.mps.is_available())"   # harus True
+```
+
+- Device dipilih otomatis (CUDA, lalu MPS, lalu CPU); baris `device: mps` tercetak di awal training.
+- E3 di Mac memakai `configs/w2v_bert_frozen_mps.yaml`. Isinya identik dengan config CUDA kecuali `name` dan `optimizer: adamw`; alasannya ada di header config, dan keduanya dicek oleh `tests/test_mps.py`.
+  - Karena config berbeda, ini **run baru** (`*_w2v_bert_frozen_mps_all`), bukan `--resume` run CUDA. Folder run CUDA tidak perlu disalin.
+  - Kalau config CUDA (`adamw8bit`) dijalankan di Mac, training langsung ditolak dengan pesan yang jelas.
+  - Notebook sel 5d menjalankan `--smoke` dulu, memulai run baru, lalu mengukur satu epoch. Kirim perkiraan waktunya ke pemilik sebelum sel 6.
+  - Manual: `python -m ta.train --config configs/w2v_bert_frozen_mps.yaml --task S1 --smoke`, lalu `--task all`, dan lanjutkan dengan `--resume runs/<run_id>`.
+- Run Mac hanya bisa dilanjutkan di Mac, karena optimizer-nya berbeda dari config CUDA.
+- E2 (XGBoost) tidak butuh GPU dan memakai config yang sama seperti di laptop lain.
+- E4 (biaya komputasi) di Mac tidak sebanding dengan GPU CUDA (memori MPS berbagi dengan RAM); catat apa adanya.
+- `amp_dtype: bf16` di MPS butuh macOS 14 atau lebih baru. Ini dicek di awal run, jadi tidak gagal di tengah training.
+- Kalau `import xgboost` gagal karena `libomp.dylib` tidak ditemukan, pasang dengan `brew install libomp` (izin pemilik dulu; ini paket sistem, bukan pip).
+- Mac jangan dibiarkan tidur: notebook memakai `caffeinate -w` selama training. Kalau manual, jalankan dengan `caffeinate -i python -m ta.train ...`. Tetap colok charger.
 
 ## 3. Urutan menjalankan (CLAUDE.md v7 bagian 10)
 
