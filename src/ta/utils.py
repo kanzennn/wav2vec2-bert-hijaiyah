@@ -21,11 +21,25 @@ def set_seed(seed: int):
 
 
 def detect_device() -> str:
+    """CUDA bila ada, lalu MPS (Apple Silicon), lalu CPU."""
     try:
         import torch
-        return "cuda" if torch.cuda.is_available() else "cpu"
+        if torch.cuda.is_available():
+            return "cuda"
+        if torch.backends.mps.is_available():   # GPU Apple Silicon (jalur Mac, CLAUDE.md 10.3)
+            return "mps"
+        return "cpu"
     except ImportError:
         return "cpu"
+
+
+def _mac_chip() -> str:
+    """Nama chip Mac (mis. "Apple M4"); memori GPU MPS berbagi dengan RAM, jadi tidak ada VRAM terpisah."""
+    try:
+        return subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True,
+                              check=True, timeout=10).stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
+        return "unknown"
 
 
 def machine_info() -> dict:
@@ -45,6 +59,8 @@ def machine_info() -> dict:
             p = torch.cuda.get_device_properties(0)
             info["gpu"] = p.name
             info["gpu_vram_gb"] = round(p.total_memory / 2**30, 2)
+        elif torch.backends.mps.is_available():
+            info["gpu"] = "Apple MPS (" + _mac_chip() + ")"
     except ImportError:
         pass
     try:

@@ -12,6 +12,10 @@ Supaya muat di GPU 8 GB: autocast bf16, gradient checkpointing, batch kecil + ak
 (bitsandbytes). Bobot terbaik saat early stopping ditulis ke disk (berkas *.best.pt di samping checkpoint) dan
 checkpoint dibaca langsung ke GPU, supaya tidak perlu menahan 2,3 GB bobot di RAM (RAM bebas bisa sempit).
 
+Device dipilih otomatis: CUDA bila ada, lalu MPS (GPU Apple Silicon), lalu CPU. Jalur CUDA tidak berubah.
+bitsandbytes (adamw8bit) hanya ada untuk CUDA, jadi run di Mac memakai config terpisah dengan optimizer adamw
+(configs/w2v_bert_frozen_mps.yaml).
+
 Jeda/lanjut: tiap unit (sifat, seed, cv/test/ligo, fold) disimpan ke run_dir/units/ begitu selesai, dan model
 yang sedang dilatih di-checkpoint tiap epoch ke run_dir/checkpoints/. `python -m ta.train --resume <run_dir>`
 melewati unit yang sudah ada dan melanjutkan unit yang terpotong dari epoch terakhirnya.
@@ -31,7 +35,7 @@ from torch import nn
 from ta.data.labels import get_labels
 from ta.data.split import cv_folds, ligo_folds, train_test_indices
 from ta.evaluate import compute_metrics, confusion, error_tables, plot_confusion, subset_metrics
-from ta.utils import machine_info, set_seed
+from ta.utils import detect_device, machine_info, set_seed
 
 DEFAULT_TRAIN = dict(batch_size=8, grad_accum=4, lr=1e-3, backbone_lr=2e-5, weight_decay=0.01, optimizer="adamw8bit",
                      max_grad_norm=1.0, amp_dtype="bf16", max_epochs=10, patience=3, eval_batch=32, checkpoint=True)
@@ -61,10 +65,41 @@ class FbankData:
         return self.X[i].to(self.device).float(), mask.to(self.device), self.y[idx]
 
 
+def pick_device():
+    """CUDA bila ada, lalu MPS (Apple Silicon), lalu CPU. Sama dengan detect_device() yang dicatat di metadata run."""
+    return torch.device(detect_device())
+
+
+def check_device(device, tc):
+    """Gagal di awal (bukan di tengah training) bila config tidak cocok dengan device."""
+    if device.type == "cuda":
+        return
+    if tc["optimizer"] == "adamw8bit":
+        raise SystemExit(f"optimizer adamw8bit (bitsandbytes) hanya untuk CUDA, device sekarang {device.type}. "
+                         "Di Mac pakai configs/w2v_bert_frozen_mps.yaml sebagai run baru (CLAUDE.md 10.3).")
+    if device.type == "mps" and tc["amp_dtype"] == "bf16":
+        import platform
+        ver = platform.mac_ver()[0]
+        if ver and int(ver.split(".")[0]) < 14:
+            raise SystemExit(f"autocast bf16 di MPS butuh macOS 14 atau lebih baru (sekarang {ver}); kabari pemilik")
+
+
 def _amp(tc, device):
-    """(aktif, dtype) untuk autocast; bf16 tidak butuh GradScaler."""
-    on = device.type == "cuda" and tc["amp_dtype"] in ("bf16", "fp16")
-    return on, (torch.bfloat16 if tc["amp_dtype"] == "bf16" else torch.float16)
+    """(aktif, dtype) untuk autocast; bf16 tidak butuh GradScaler.
+    Di MPS hanya bf16 yang dipakai, karena fp16 butuh GradScaler dan GradScaler di sini khusus CUDA."""
+    dtype = torch.bfloat16 if tc["amp_dtype"] == "bf16" else torch.float16
+    if device.type == "cuda":
+        return tc["amp_dtype"] in ("bf16", "fp16"), dtype
+    if device.type == "mps":
+        return tc["amp_dtype"] == "bf16", dtype
+    return False, dtype
+
+
+def _empty_cache():
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
 
 
 def make_optimizer(model, tc):
@@ -82,7 +117,7 @@ def predict(model, data, idx, bs, tc):
     probs = []
     for c in torch.split(torch.as_tensor(np.array(idx), device=data.device), bs):
         x, m, _ = data.batch(c)
-        with torch.autocast("cuda", dtype=dtype, enabled=on):
+        with torch.autocast(data.device.type, dtype=dtype, enabled=on):
             logits = model(x, m)
         probs.append(torch.softmax(logits.float(), 1)[:, 1])
     return torch.cat(probs).cpu().numpy()
@@ -107,6 +142,8 @@ def _rng_state():
     st = {"python": random.getstate(), "numpy": np.random.get_state(), "torch": torch.get_rng_state()}
     if torch.cuda.is_available():
         st["cuda"] = torch.cuda.get_rng_state_all()
+    if torch.backends.mps.is_available():
+        st["mps"] = torch.mps.get_rng_state()
     return st
 
 
@@ -116,6 +153,8 @@ def _set_rng_state(st):
     torch.set_rng_state(st["torch"].cpu())
     if "cuda" in st and torch.cuda.is_available():
         torch.cuda.set_rng_state_all([s.cpu() for s in st["cuda"]])
+    if "mps" in st and torch.backends.mps.is_available():
+        torch.mps.set_rng_state(st["mps"].cpu())
 
 
 def train_model(cfg, data, tr, seed, va=None, epochs=None, ckpt=None):
@@ -131,7 +170,7 @@ def train_model(cfg, data, tr, seed, va=None, epochs=None, ckpt=None):
     model = build_model(cfg).to(dev)
     opt = make_optimizer(model, tc)
     on, dtype = _amp(tc, dev)
-    scaler = torch.amp.GradScaler("cuda", enabled=on and dtype == torch.float16)
+    scaler = torch.amp.GradScaler("cuda", enabled=on and dev.type == "cuda" and dtype == torch.float16)
     loss_fn = nn.CrossEntropyLoss()
     gen = torch.Generator(device="cpu").manual_seed(seed)
     tr_t = torch.as_tensor(np.array(tr))
@@ -147,7 +186,7 @@ def train_model(cfg, data, tr, seed, va=None, epochs=None, ckpt=None):
         _set_rng_state(st["rng"])
         best, log, start = st["best"], st["log"], st["epoch"] + 1
         del st
-        torch.cuda.empty_cache()
+        _empty_cache()
         print(f"  lanjut dari {ckpt.name} epoch {start - 1}")
     for ep in range(start, n_epochs + 1):
         t_ep = time.time()
@@ -158,7 +197,7 @@ def train_model(cfg, data, tr, seed, va=None, epochs=None, ckpt=None):
         opt.zero_grad(set_to_none=True)
         for bi, c in enumerate(batches):
             x, m, yb = data.batch(c)
-            with torch.autocast("cuda", dtype=dtype, enabled=on):
+            with torch.autocast(dev.type, dtype=dtype, enabled=on):
                 loss = loss_fn(model(x, m), yb)
             scaler.scale(loss / tc["grad_accum"]).backward()
             tot += loss.item() * len(c)
@@ -197,7 +236,7 @@ def train_model(cfg, data, tr, seed, va=None, epochs=None, ckpt=None):
             model.load_state_dict(best[2])
         else:
             del opt                       # bebaskan state optimizer di GPU sebelum memuat bobot terbaik
-            torch.cuda.empty_cache()
+            _empty_cache()
             model.load_state_dict(torch.load(best_path, map_location=dev))
         return model, best[1], log
     return model, n_epochs, log
@@ -208,7 +247,12 @@ def _log_memory(tag):
     try:
         import psutil
         proc, vm = psutil.Process().memory_info(), psutil.virtual_memory()
-        gpu = torch.cuda.memory_allocated() / 2**30 if torch.cuda.is_available() else 0.0
+        if torch.cuda.is_available():
+            gpu = torch.cuda.memory_allocated() / 2**30
+        elif torch.backends.mps.is_available():
+            gpu = torch.mps.current_allocated_memory() / 2**30
+        else:
+            gpu = 0.0
         print(f"  [mem {tag}] proses RSS {proc.rss / 2**30:.1f} GB, private {getattr(proc, 'private', 0) / 2**30:.1f} GB, "
               f"RAM bebas {vm.available / 2**30:.1f} GB, GPU {gpu:.2f} GB", flush=True)
     except Exception:
@@ -251,7 +295,9 @@ def run_task_dl(task, cfg, index, feats, run_dir, smoke, run_id):
         tc["max_epochs"] = cfg.get("smoke", {}).get("max_epochs", 2)
     cfg = {**cfg, "train": tc}
     seeds = cfg.get("seeds", [cfg["seed"]])[: 1 if smoke else None]
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = pick_device()
+    check_device(device, tc)
+    print(f"device: {device}", flush=True)
     torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = True
     y = get_labels(task, index)
@@ -266,7 +312,7 @@ def run_task_dl(task, cfg, index, feats, run_dir, smoke, run_id):
             # bebaskan model sebelum unit berikutnya memuat backbone baru (RAM/commit Windows terbatas)
             del model
             gc.collect()
-            torch.cuda.empty_cache()
+            _empty_cache()
             return make_pred(index, te, y, prob, seed), {"epochs": ep, "history": log}
         return _fit
 

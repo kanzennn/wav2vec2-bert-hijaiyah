@@ -119,3 +119,23 @@
 - Notebook `lanjut_training_laptop_lain.ipynb`: sel E0 (`reports/hardware_laptop.md`), sel E2, sel ukur 1 epoch E3
   (wajib lapor ke Faiz sebelum run penuh), sel 6 dikunci `FULL_RUN_APPROVED`, paket akhir 10.9 dengan SHA-256.
 - E1 masih di tepi grid (dicatat sebagai keterbatasan, belum dikonfirmasi ulang Faiz).
+
+## 2026-12-01 — Jalur Mac (Apple Silicon, MPS) untuk laptop teman
+
+- Laptop teman ternyata Mac Apple Silicon (tanpa NVIDIA, jadi torch+cu124 dan bitsandbytes tidak bisa dipasang).
+  **Keputusan Faiz:** E2 dan E3 boleh dijalankan di Mac.
+- Dasar kode dari patch teman (`mps-support.patch`, diterapkan dan di-commit oleh Faiz), lalu diperbaiki:
+  - device dipilih CUDA → MPS → CPU, dan `detect_device()` ikut, supaya metadata run tidak tertulis `cpu`;
+  - `check_device` menolak config `adamw8bit` di luar CUDA, dan bf16 di MPS bila macOS < 14, sejak awal run;
+  - autocast, state RNG, `empty_cache`, dan log memori mengikuti device aktif. Jalur CUDA tidak berubah.
+- `configs/w2v_bert_frozen_mps.yaml` identik dengan `w2v_bert_frozen.yaml` kecuali `name` dan `optimizer: adamw`.
+  Alasannya, kepala linear probe beku hanya 2.050 parameter, di bawah `min_8bit_size` 4096 milik AdamW8bit, jadi
+  bitsandbytes pun memakai state 32-bit untuk kepala itu. Tes ada di `tests/test_mps.py`.
+- E3 di Mac adalah **run baru** (`*_w2v_bert_frozen_mps_all`), bukan resume `20261123-190801_w2v_bert_frozen_all`.
+  Tiga unit CV S1 dari laptop Faiz tidak dipakai.
+- Keterbatasan:
+  - bf16 di MPS tidak identik secara numerik dengan bf16 di CUDA;
+  - model utama (CUDA) dan probe beku (MPS) dilatih di perangkat keras berbeda;
+  - E4 di Mac tidak sebanding dengan GPU CUDA.
+- `requirements-mac.txt` (versi sama dengan lockfile, torch 2.6.0 build Mac, tanpa bitsandbytes). Notebook mendeteksi Mac
+  otomatis: instal, cek MPS dan macOS 14, E0, smoke + run baru + ukur 1 epoch (sel 5d), `caffeinate -w`, paket akhir.
