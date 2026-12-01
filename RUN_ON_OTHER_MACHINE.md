@@ -23,6 +23,7 @@ Hanya **satu laptop** yang boleh menjalankan satu run dalam satu waktu. Setelah 
 | `data/labels/`, `data/splits/` | sudah ada di repo | jangan diubah |
 | Model `pretrained/facebook-w2v-bert-2.0/` | Drive `Training Model/01_bahan_training/pretrained/` | revisi `da985ba`; **jangan unduh ulang dari Hugging Face**, supaya versinya pasti sama |
 | Cache `data/interim/` (`trim16k_35ecb48e72/`, `features/w2vbert_fbank_27f82ee0d4/`) | Drive `Training Model/01_bahan_training/interim/` | opsional, tapi menghemat waktu dan membuat data mentah tidak perlu |
+| Cache MFCC `data/interim/features/mfcc_fbf1f7a4cf.npz` + `.json` | Drive `Training Model/01_bahan_training/interim/features/` | untuk E2; kalau tidak dibawa, dihitung ulang dari cache audio (hasil sama) |
 | Data mentah | zip dataset → `data/raw/Data Benar/`, `data/raw/Data Salah/` | hanya bila cache `data/interim/` tidak dibawa |
 | Folder run yang mau dilanjutkan | Drive `Training Model/01_bahan_training/<run_id>/` → `runs/<run_id>/` | hanya untuk `--resume` |
 
@@ -58,6 +59,15 @@ python -m ta.train --config configs/w2v_bert_frozen.yaml --task all
 1. Semua tes harus lulus. Kalau ada yang gagal, berhenti dan kabari pemilik.
 2. Jalankan `--smoke` dulu (subset kecil, 2 epoch) untuk memastikan semuanya jalan.
 3. Setelah smoke lulus, jalankan `--task all`.
+
+**E2 (XGBoost tanpa 26 berkas `-error`, CPU, kurang dari 1 jam):** jalankan sebelum atau sesudah E3, jangan bersamaan. Di notebook `lanjut_training_laptop_lain.ipynb` ini sel 5c; perintah manualnya:
+
+```powershell
+python -m ta.train --config configs/xgb_mfcc_ext_noerror.yaml --smoke
+python -m ta.train --config configs/xgb_mfcc_ext_noerror.yaml --task all
+```
+
+Hiperparameter sudah dikunci ke sel terpilih E1, jadi tidak ada grid ulang. Run XGBoost tidak bisa di-resume; kalau terhenti, ulangi dari awal. Zip folder `runs/<run_id>/` hasilnya (sel 5c membuatnya otomatis), lalu upload ke `02_hasil_dari_teman/`.
 
 Untuk **melanjutkan run yang terhenti** (atau run yang dibawa dari laptop pemilik):
 
