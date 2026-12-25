@@ -139,3 +139,12 @@
   - E4 di Mac tidak sebanding dengan GPU CUDA.
 - `requirements-mac.txt` (versi sama dengan lockfile, torch 2.6.0 build Mac, tanpa bitsandbytes). Notebook mendeteksi Mac
   otomatis: instal, cek MPS dan macOS 14, E0, smoke + run baru + ukur 1 epoch (sel 5d), `caffeinate -w`, paket akhir.
+
+## 2026-12-25 — Simpan otomatis ke Google Drive untuk training di Colab (masukan reviewer desk evaluation)
+
+- `python -m ta.train ... --mirror <folder Drive>` menyalin log (`train.log`), hasil per unit, dan checkpoint per epoch ke
+  Drive. `--resume <run_id> --mirror <folder>` memulihkan run dari Drive bila disk Colab sudah hilang (`src/ta/drive_sync.py`).
+- Dua checkpoint terakhir per unit disimpan dengan SHA-256; salinan yang rusak dilewati dan dipakai yang sebelumnya.
+- Notebook `notebooks/training_colab.ipynb`. Tanpa `--mirror`, perilaku training tidak berubah.
+- Diuji di laptop: `tests/test_drive_sync.py`, dan run model mini yang dimatikan paksa lalu dilanjutkan dari folder mirror.
+  **Belum diuji di Colab** dan belum dengan checkpoint ukuran penuh.

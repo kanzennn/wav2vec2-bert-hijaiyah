@@ -157,12 +157,13 @@ def _set_rng_state(st):
         torch.mps.set_rng_state(st["mps"].cpu())
 
 
-def train_model(cfg, data, tr, seed, va=None, epochs=None, ckpt=None):
+def train_model(cfg, data, tr, seed, va=None, epochs=None, ckpt=None, on_checkpoint=None):
     """Latih satu model. Dengan va: early stopping di macro-F1 va, kembalikan bobot terbaik.
     Tanpa va: latih tepat `epochs` epoch. Mengembalikan (model, epoch_terpakai, riwayat per epoch).
 
     Bila `ckpt` (Path) diberikan, keadaan lengkap (model, optimizer, scaler, epoch, RNG) disimpan tiap akhir
     epoch dan bobot terbaik di `ckpt.best.pt`; bila berkasnya sudah ada, training dilanjutkan dari epoch berikutnya.
+    `on_checkpoint(ckpt, epoch, best_path, epoch_terbaik)` dipanggil setelah tiap checkpoint (salinan ke Drive).
     Tanpa `ckpt` bobot terbaik disimpan di RAM (hanya untuk model kecil / tes)."""
     tc = {**DEFAULT_TRAIN, **cfg.get("train", {})}
     set_seed(seed)
@@ -231,6 +232,8 @@ def train_model(cfg, data, tr, seed, va=None, epochs=None, ckpt=None):
             _save_checkpoint(ckpt, {"epoch": ep, "model": model.state_dict(), "opt": opt.state_dict(),
                                     "scaler": scaler.state_dict(), "gen": gen.get_state(), "rng": _rng_state(),
                                     "best": best, "log": log})
+            if on_checkpoint is not None:
+                on_checkpoint(ckpt, ep, best_path if va is not None else None, best[1])
     if va is not None:
         if best_path is None:
             model.load_state_dict(best[2])
@@ -266,7 +269,7 @@ def make_pred(index, te, y, prob, seed):
     return p.reset_index(drop=True)
 
 
-def run_unit(run_dir, key, fit):
+def run_unit(run_dir, key, fit, mirror=None):
     """Jalankan satu unit (satu model dilatih lalu memprediksi) atau muat hasilnya bila sudah ada.
 
     fit(ckpt_path) -> (prediksi, meta). Hasil selalu dibaca ulang dari disk, jadi run yang dilanjutkan dan
@@ -284,11 +287,13 @@ def run_unit(run_dir, key, fit):
         _atomic(meta_p, lambda t: t.write_text(json.dumps(meta, indent=1, default=float), encoding="utf-8"))
         ckpt.unlink(missing_ok=True)
         ckpt.with_name(ckpt.stem + ".best.pt").unlink(missing_ok=True)
+        if mirror is not None:
+            mirror.unit_done(key)
     pred = pd.read_csv(pred_p, dtype={"source_id": str, "item": str, "fold": str})
     return pred, json.loads(meta_p.read_text(encoding="utf-8"))
 
 
-def run_task_dl(task, cfg, index, feats, run_dir, smoke, run_id):
+def run_task_dl(task, cfg, index, feats, run_dir, smoke, run_id, mirror=None):
     from ta.train import result_rows
     tc = {**DEFAULT_TRAIN, **cfg.get("train", {})}
     if smoke:
@@ -307,7 +312,8 @@ def run_task_dl(task, cfg, index, feats, run_dir, smoke, run_id):
     def fit(tr, te, seed, va=None, epochs=None):
         def _fit(ckpt):
             _log_memory("mulai unit")
-            model, ep, log = train_model(cfg, data, tr, seed, va=va, epochs=epochs, ckpt=ckpt)
+            model, ep, log = train_model(cfg, data, tr, seed, va=va, epochs=epochs, ckpt=ckpt,
+                                         on_checkpoint=mirror.save_checkpoint if mirror else None)
             prob = predict(model, data, te, tc["eval_batch"], tc)
             # bebaskan model sebelum unit berikutnya memuat backbone baru (RAM/commit Windows terbatas)
             del model
@@ -327,7 +333,7 @@ def run_task_dl(task, cfg, index, feats, run_dir, smoke, run_id):
         if seed in cv_seeds:
             hist, best_epochs = [], []
             for f, tr, va in cv_folds(index):
-                p, meta = run_unit(run_dir, f"{task}_seed{seed}_cv_{f}", fit(tr, va, seed, va=va))
+                p, meta = run_unit(run_dir, f"{task}_seed{seed}_cv_{f}", fit(tr, va, seed, va=va), mirror)
                 hist += [{"seed": seed, "fold": f, **r} for r in meta["history"]]
                 best_epochs.append(meta["epochs"])
                 preds["cv"].append(p)
@@ -345,7 +351,7 @@ def run_task_dl(task, cfg, index, feats, run_dir, smoke, run_id):
 
         # 2. uji akhir (fold 0), sekali per seed
         tr, te = train_test_indices(index)
-        p, _ = run_unit(run_dir, f"{task}_seed{seed}_test_0", fit(tr, te, seed, epochs=final_epochs))
+        p, _ = run_unit(run_dir, f"{task}_seed{seed}_test_0", fit(tr, te, seed, epochs=final_epochs), mirror)
         preds["test"].append(p)
         test_m = subset_metrics(p)
         rows += result_rows(task, cfg_s, "test", 0, test_m, run_id)
@@ -362,7 +368,7 @@ def run_task_dl(task, cfg, index, feats, run_dir, smoke, run_id):
             for k, tr_k, te_k in ligo_folds(index):
                 if len(te_k) == 0:
                     continue
-                pk, _ = run_unit(run_dir, f"{task}_seed{seed}_ligo_{k}", fit(tr_k, te_k, seed, epochs=final_epochs))
+                pk, _ = run_unit(run_dir, f"{task}_seed{seed}_ligo_{k}", fit(tr_k, te_k, seed, epochs=final_epochs), mirror)
                 pk = pk.assign(ligo_fold=k)
                 lp.append(pk)
                 rows += result_rows(task, cfg_s, "ligo", k, subset_metrics(pk), run_id)

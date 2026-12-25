@@ -25,6 +25,7 @@ from ta.data.index import build_index, keep_without_flag_error
 from ta.data.labels import TASKS, get_labels
 from ta.data.preprocess import DEFAULT_PREPROCESS, build_cache
 from ta.data.split import cv_folds, ligo_folds, train_test_indices
+from ta.drive_sync import DriveMirror, start_log
 from ta.evaluate import (append_results, compute_metrics, confusion, error_tables, plot_confusion,
                          subset_metrics)
 from ta.features import load_features
@@ -175,6 +176,8 @@ def load_resume(args):
     run_dir = Path(args.resume).resolve()
     if not run_dir.is_dir():
         run_dir = (RUNS_DIR / args.resume).resolve()
+    if args.mirror and not run_dir.is_dir():
+        DriveMirror(args.mirror, run_dir).restore()
     if not (run_dir / "run_args.json").exists():
         raise SystemExit(f"{run_dir} tidak bisa dilanjutkan (run_args.json tidak ada; run dibuat sebelum fitur resume)")
     saved = json.loads((run_dir / "run_args.json").read_text(encoding="utf-8"))
@@ -196,6 +199,7 @@ def main():
     ap.add_argument("--task", choices=[*TASKS, "all"])
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--resume", metavar="RUN_DIR", help="lanjutkan run deep learning yang terhenti")
+    ap.add_argument("--mirror", metavar="DIR", help="salin log, hasil, dan checkpoint ke folder ini (mis. Google Drive)")
     args = ap.parse_args()
 
     git = git_info()
@@ -219,6 +223,11 @@ def main():
         shutil.copy(args.config, run_dir / "config.yaml")
         (run_dir / "run_args.json").write_text(json.dumps({"task": args.task, "smoke": args.smoke, "git": git, "machine": machine}, indent=2),
                                                encoding="utf-8")
+    mirror = None
+    if args.mirror:
+        start_log(run_dir)
+        mirror = DriveMirror(args.mirror, run_dir)
+        mirror.sync("config dan log awal")
     set_seed(cfg["seed"])
     tasks = list(TASKS) if args.task == "all" else [args.task]
 
@@ -250,11 +259,13 @@ def main():
     all_rows, summaries = [], []
     for t in tasks:
         if deep:
-            rows, s = run_task_dl(t, cfg, index, feats, run_dir, args.smoke, run_id)
+            rows, s = run_task_dl(t, cfg, index, feats, run_dir, args.smoke, run_id, mirror)
         else:
             rows, s = run_task(t, cfg, index, X, run_dir, args.smoke, run_id)
         all_rows += rows
         summaries.append(s)
+        if mirror:
+            mirror.sync(f"hasil {t}")
 
     pd.DataFrame(all_rows).to_csv(run_dir / "results_rows.csv", index=False)
     meta = {"run_id": run_id, "config": cfg, "git": git, "smoke": args.smoke, "n_recordings": len(index),
@@ -263,6 +274,8 @@ def main():
     if not args.smoke:
         append_results(all_rows)
     print(f"selesai -> {run_dir.relative_to(ROOT)}")
+    if mirror:
+        mirror.sync("hasil akhir")
 
 
 if __name__ == "__main__":
